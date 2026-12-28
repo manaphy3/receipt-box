@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ファイル受付</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 40px auto; padding: 0 16px; color: #1f2933; }
+  form, section { border: 1px solid #cbd2d9; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+  [hidden] { display: none !important; }
+  label { display: block; margin-bottom: 12px; }
+  input { display: block; margin-top: 4px; padding: 6px; font: inherit; }
+  button { padding: 8px 16px; font: inherit; cursor: pointer; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 6px; border-bottom: 1px solid #e4e7eb; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<h1>ファイル受付</h1>
+<p id="message" role="status"></p>
+
+<form id="login">
+  <label>ユーザー名<input id="username" autocomplete="username" required></label>
+  <label>パスワード<input id="password" type="password" autocomplete="current-password" required></label>
+  <label id="new-password-label" hidden>新しいパスワード（初回のみ）<input id="new-password" type="password" autocomplete="new-password"></label>
+  <button>ログイン</button>
+</form>
+
+<div id="app" hidden>
+  <form id="upload">
+    <label>テキストファイル（.txt）<input id="file" type="file" accept=".txt" required></label>
+    <button>アップロード</button>
+  </form>
+  <section>
+    <h2>受付履歴</h2>
+    <button id="reload" type="button">更新</button>
+    <table>
+      <thead><tr><th>受付日時</th><th>ファイル</th><th>サイズ</th></tr></thead>
+      <tbody id="history"></tbody>
+    </table>
+  </section>
+</div>
+
+<script src="config.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const show = (text) => { $("message").textContent = text; };
+let token = null;    // 画面を閉じると消えるよう、メモリにだけ持つ
+let session = null;  // 初回パスワード変更用
+
+async function cognito(action, body) {
+  const res = await fetch(`https://cognito-idp.${CONFIG.region}.amazonaws.com/`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-amz-json-1.1",
+      "X-Amz-Target": `AWSCognitoIdentityProviderService.${action}`,
+    },
+    body: JSON.stringify({ ClientId: CONFIG.clientId, ...body }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.message || "ログインできませんでした");
+  return data;
+}
+
+async function api(method, path) {
+  const res = await fetch(CONFIG.apiUrl + path, { method, headers: { Authorization: `Bearer ${token}` } });
+  if (!res.ok) throw new Error(`APIエラー（${res.status}）`);
+  return res.json();
+}
+
+async function loadHistory() {
+  const items = await api("GET", "/uploads");
+  $("history").replaceChildren(...items.map((item) => {
+    const row = document.createElement("tr");
+    const values = [new Date(item.uploaded_at).toLocaleString("ja-JP"), item.file_key, `${item.size} B`];
+    for (const value of values) row.insertCell().textContent = value;
+    return row;
+  }));
+}
+
+function handle(target, type, action) {
+  target.addEventListener(type, async (event) => {
+    event.preventDefault();
+    try { await action(); } catch (error) { show(`失敗：${error.message}`); }
+  });
+}
+
+handle($("login"), "submit", async () => {
+  const USERNAME = $("username").value;
+  const data = session
+    ? await cognito("RespondToAuthChallenge", {
+        ChallengeName: "NEW_PASSWORD_REQUIRED",
+        Session: session,
+        ChallengeResponses: { USERNAME, NEW_PASSWORD: $("new-password").value },
+      })
+    : await cognito("InitiateAuth", {
+        AuthFlow: "USER_PASSWORD_AUTH",
+        AuthParameters: { USERNAME, PASSWORD: $("password").value },
+      });
+  if (data.ChallengeName === "NEW_PASSWORD_REQUIRED") {
+    session = data.Session;
+    $("new-password-label").hidden = false;
+    $("new-password").required = true;
+    return show("新しいパスワードを決めて、もう一度ログインを押してください");
+  }
+  if (!data.AuthenticationResult) throw new Error(`未対応の認証手順です（${data.ChallengeName}）`);
+  token = data.AuthenticationResult.AccessToken;
+  $("login").reset();
+  $("login").hidden = true;
+  $("app").hidden = false;
+  show("ログインしました");
+  await loadHistory();
+});
+
+handle($("upload"), "submit", async () => {
+  show("アップロード中…");
+  const { url } = await api("POST", "/upload-url");
+  const res = await fetch(url, { method: "PUT", headers: { "Content-Type": "text/plain" }, body: $("file").files[0] });
+  if (!res.ok) throw new Error(`アップロードを拒否されました（${res.status}）`);
+  $("upload").reset();
+  show("受付完了。履歴への反映には数秒かかることがあります");
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  await loadHistory();
+});
+
+handle($("reload"), "click", loadHistory);
+</script>
+</body>
+</html>
