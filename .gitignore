@@ -12,3 +12,6 @@ __pycache__/
 
 # 動作確認用ファイル
 test.txt
+
+# 画面の接続設定
+web/config.js
