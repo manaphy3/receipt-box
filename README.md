@@ -1,124 +1,93 @@
 # receipt-box
 
-S3を公開せずに、期限付きのURL（署名付きURL）でファイルを受け付け、受付履歴を自動で記録するファイル受付システムです。AWSの権限設計を学ぶために作成しています。
+S3を公開せずにファイルを受け付け、受付履歴を自動で記録するファイル受付システムです。
+AWSの権限設計を学ぶために作成しました。学習の過程は[1日目の学習ノート](docs/学習ノート_1日目.md)にまとめています。
 
 ![アップロード後の画面](images/uploaded.png)
 
 ## 構成
 
 ```mermaid
-sequenceDiagram
-    participant U as 画面
-    participant C as Cognito
-    participant A as API Gateway
-    participant L as Lambda
-    participant S as S3（非公開）
-    participant D as DynamoDB
-    U->>C: ログイン
-    C-->>U: JWT（通行証）
-    U->>A: POST /upload-url（JWT付き）
-    A->>L: JWTを確認してcreate-upload-urlを呼ぶ
-    L-->>U: 署名付きURL（5分間有効）
-    U->>S: ファイルを直接アップロード
-    S->>L: record-uploadに通知
-    L->>D: 受付履歴を記録
-    U->>A: GET /uploads（JWT付き）
-    A->>L: JWTを確認してlist-uploadsを呼ぶ
-    L->>D: 履歴を取得
-    L-->>U: 受付履歴
+flowchart LR
+    U[画面] -->|① ログイン| C[Cognito]
+    U -->|② JWT付きで依頼| A[API Gateway]
+    A --> L1[Lambda<br>create-upload-url]
+    A --> L3[Lambda<br>list-uploads]
+    U -->|③ 署名付きで直接送信| S[S3 非公開]
+    S -->|自動で起動| L2[Lambda<br>record-upload]
+    L2 -->|記録| D[DynamoDB]
+    L3 -->|取得| D
 ```
 
-| ファイル | 内容 |
+| フォルダ | 内容 |
 |---|---|
-| `functions/create-upload-url/` | 署名付きURLを発行するLambda関数 |
-| `functions/record-upload/` | S3からの通知を受けて、履歴を記録するLambda関数 |
-| `functions/list-uploads/` | 受付履歴を返すLambda関数 |
-| `policies/` | 各Lambdaの実行ロールに付けるポリシーと、S3のCORS設定 |
-| `web/` | ログイン、アップロード、履歴表示の画面 |
+| `functions/` | Lambda関数（Python 3.15） |
+| `policies/` | IAMポリシー、S3のCORS設定 |
+| `web/` | 画面（HTML / JavaScript） |
 
 ## セキュリティ上の工夫
 
-- **S3は非公開**：パブリックアクセスをすべてブロックしている
-- **ログイン必須**：APIはCognitoが発行したJWTを確認し、なければ拒否する。利用者の自己登録はオフにしている
-- **最小権限**：Lambdaごとにロールを分け、必要な操作だけを許可している（ログ出力の権限を除く）
-  - `create-upload-url`：S3の`uploads/`への`s3:PutObject`だけ
-  - `record-upload`：履歴テーブルへの`dynamodb:PutItem`だけ。S3のファイルは読めない
-  - `list-uploads`：履歴テーブルの`dynamodb:Scan`だけ
-- **呼び出し元の制限**：CORSで、ブラウザからの呼び出しを`http://localhost:8000`の画面だけに許可している
-- **期限付き**：URLは5分で使えなくなる
-- **種類の制限**：発行時に指定した`Content-Type`と異なるリクエストは拒否される
-- **アクセスキーを使わない**：権限はIAMロールで渡し、コードには認証情報を書かない
+- **最小権限**：Lambdaごとにロールを分け、ログ出力のほかは1つの操作だけを許可
 
-## セットアップ
+  | Lambda | 許可した操作 |
+  |---|---|
+  | `create-upload-url` | S3の`uploads/`への`s3:PutObject` |
+  | `record-upload` | 履歴テーブルへの`dynamodb:PutItem` |
+  | `list-uploads` | 履歴テーブルの`dynamodb:Scan` |
 
-1. S3バケットを作る（パブリックアクセスはすべてブロック）
-2. DynamoDBのテーブル`receipt-box-uploads`を作る（パーティションキー：`file_key`、文字列）
-3. `policies/`の`YOUR_BUCKET_NAME`と`YOUR_ACCOUNT_ID`を書き換え、IAMポリシーを作る
-4. IAMロールをLambdaごとに作り、対応するポリシーと`AWSLambdaBasicExecutionRole`を付ける
-5. ロールを指定してLambda関数（Python 3.15）を作り、コードをデプロイして環境変数を設定する
+- **ログイン必須**：API GatewayがJWTを確認し、なければ拒否。自己登録はオフ
+- **条件付きのアップロード**：5分以内、1MB以下、`text/plain`だけをS3が受け付ける
+- **認証情報を持たせない**：コードにも画面にも、AWSのアクセスキーを書かない
 
-   | 関数 | ポリシー | 環境変数 |
-   |---|---|---|
-   | `create-upload-url` | `policies/create-upload-url.json` | `BUCKET_NAME`：バケット名 |
-   | `record-upload` | `policies/record-upload.json` | `TABLE_NAME`：テーブル名 |
-   | `list-uploads` | `policies/list-uploads.json` | `TABLE_NAME`：テーブル名 |
+## 動作確認
 
-6. `record-upload`にS3のトリガーを追加する（すべてのオブジェクト作成イベント、プレフィックス：`uploads/`）
-7. Cognitoのユーザープールを作る（SPA、ユーザー名でサインイン、自己登録はオフ）。アプリケーションクライアントで`ALLOW_USER_PASSWORD_AUTH`を有効にし、ユーザーを作る
-8. API GatewayでHTTP APIを作り、両方のルートにJWTオーソライザーを付ける（発行者：ユーザープールのURL、対象者：クライアントID）
+| 試したこと | 結果 |
+|---|---|
+| ログインしてアップロード | 受付完了、履歴に自動で追加 |
+| 1MBを超えるファイル | 拒否、履歴にも残らない（[画面](images/too-large.png)） |
+| ログインせずにAPIを呼び出す | `401` |
+| 署名のないURLで閲覧 | AccessDenied |
+| 種類が違うファイル、期限切れのURL | `403`（※） |
 
-   | メソッド | パス | Lambda |
-   |---|---|---|
-   | POST | `/upload-url` | `create-upload-url` |
-   | GET | `/uploads` | `list-uploads` |
+※ サイズの上限を付ける前の、PUT方式で確認した結果です。
 
-9. CORSを設定する
-   - S3：`policies/s3-cors.json`
-   - API Gateway：オリジン`http://localhost:8000`、ヘッダー`authorization`、メソッド`GET`と`POST`
+<details>
+<summary>セットアップ手順</summary>
 
-## 使い方
-
-1. `web/config.example.js`を`web/config.js`という名前でコピーし、クライアントIDとAPIのURLを書き換える
-2. `web`フォルダで次を実行し、http://localhost:8000 を開く
+1. S3バケット（パブリックアクセスはすべてブロック）と、DynamoDBのテーブル`receipt-box-uploads`（パーティションキー：`file_key`、文字列）を作る
+2. `policies/`の`YOUR_BUCKET_NAME`と`YOUR_ACCOUNT_ID`を書き換えてIAMポリシーを作り、Lambdaごとのロールに`AWSLambdaBasicExecutionRole`と一緒に付ける
+3. Lambda関数を3つ作り、環境変数を設定する（`create-upload-url`は`BUCKET_NAME`、ほかの2つは`TABLE_NAME`）
+4. `record-upload`にS3のトリガーを追加する（すべてのオブジェクト作成イベント、プレフィックス：`uploads/`）
+5. Cognitoのユーザープールを作る（SPA、ユーザー名でサインイン、自己登録はオフ、`ALLOW_USER_PASSWORD_AUTH`を有効化）
+6. API GatewayのHTTP APIで`POST /upload-url`（`create-upload-url`）と`GET /uploads`（`list-uploads`）を作り、両方にJWTオーソライザーを付ける
+7. CORSを設定する（S3は`policies/s3-cors.json`、API Gatewayはオリジン`http://localhost:8000`、ヘッダー`authorization`、メソッド`GET`と`POST`）
+8. `web/config.example.js`を`web/config.js`にコピーして値を書き換え、`web`フォルダで次を実行して http://localhost:8000 を開く
 
    ```powershell
    python -m http.server 8000 --bind 127.0.0.1
    ```
 
-3. ログインし、`.txt`ファイルを選んでアップロードする
+</details>
+
+<details>
+<summary>そのほかの画面</summary>
+
+ログイン
 
 ![ログイン画面](images/login.png)
 
-## 動作確認の結果
-
-| 試したこと | 結果 |
-|---|---|
-| 正しい条件でアップロード | `200 OK` |
-| `Content-Type`を`image/png`に変更 | `403` SignatureDoesNotMatch |
-| 発行から5分を過ぎたURLを使用 | `403` Request has expired |
-| 署名のないURLで閲覧 | AccessDenied |
-| アップロード後にDynamoDBを確認 | ファイル名、サイズ、受付日時が自動で記録された |
-| ログインせずにAPIを呼び出す（2ルートとも） | `401` |
-| ログインして画面からアップロード | 受付完了と表示され、履歴に追加された |
-
-DynamoDBに記録された受付履歴（日時はUTC）
-
-![DynamoDBに記録された受付履歴](images/dynamodb-history.png)
-
-両方のルートに付けたJWT認証
+APIのルートに付けたJWT認証
 
 ![ルートに付けたJWT認証](images/api-gateway-auth.png)
 
-## 制限事項
+DynamoDBに記録された履歴
 
-学習用のため、次の対策はまだ入れていません。
+![DynamoDBに記録された受付履歴](images/dynamodb-history.png)
 
-- ファイルサイズに上限がない
-- 確認しているのは送信時の`Content-Type`だけで、ファイルの中身は検査していない
-- 受付履歴は、ログインした人全員が同じものを見られる
+</details>
 
-## 今後の予定
+## 制限事項と今後の予定
 
-- ファイルサイズの上限を設ける
-- ファイルの中身を検査する（形式の確認、ウイルススキャン）
-- 領収書をアップロードすると、日付や金額を自動で読み取って登録する
+- ファイルの中身は検査していない → 形式の確認、ウイルススキャンを検討
+- 履歴は、ログインした人全員が同じものを見られる
+- 領収書をアップロードすると、日付や金額を自動で読み取る機能を追加したい

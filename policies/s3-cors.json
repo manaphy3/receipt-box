@@ -1,7 +1,7 @@
 [
   {
     "AllowedOrigins": ["http://localhost:8000"],
-    "AllowedMethods": ["PUT"],
+    "AllowedMethods": ["POST"],
     "AllowedHeaders": ["content-type"],
     "MaxAgeSeconds": 300
   }

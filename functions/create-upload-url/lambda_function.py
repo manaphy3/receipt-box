@@ -6,6 +6,9 @@ import boto3
 from botocore.config import Config
 
 REGION = os.environ["AWS_REGION"]
+MAX_BYTES = 1024 * 1024  # 1MB
+CONTENT_TYPE = "text/plain"
+
 s3 = boto3.client(
     "s3",
     region_name=REGION,
@@ -15,14 +18,19 @@ s3 = boto3.client(
 
 
 def lambda_handler(event, context):
-    key = f"uploads/{uuid.uuid4()}.txt"
-    url = s3.generate_presigned_url(
-        "put_object",
-        Params={
-            "Bucket": os.environ["BUCKET_NAME"],
-            "Key": key,
-            "ContentType": "text/plain",
-        },
+    # 条件に合わないアップロードは、S3が拒否する
+    post = s3.generate_presigned_post(
+        Bucket=os.environ["BUCKET_NAME"],
+        Key=f"uploads/{uuid.uuid4()}.txt",
+        Fields={"Content-Type": CONTENT_TYPE},
+        Conditions=[
+            {"Content-Type": CONTENT_TYPE},
+            ["content-length-range", 1, MAX_BYTES],
+        ],
         ExpiresIn=300,
     )
-    return {"statusCode": 200, "body": json.dumps({"key": key, "url": url})}
+    return {
+        "statusCode": 200,
+        "headers": {"Content-Type": "application/json"},
+        "body": json.dumps(post),
+    }
