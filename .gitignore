@@ -1,0 +1,14 @@
+# 認証情報・設定
+.env
+.env.*
+*.pem
+*.key
+credentials*
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# 動作確認用ファイル
+test.txt
