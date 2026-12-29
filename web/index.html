@@ -55,7 +55,7 @@
 
 <div id="app" hidden>
   <form id="upload" class="card">
-    <label>テキストファイル <span class="hint">（.txt、1MBまで）</span><input id="file" type="file" accept=".txt" required></label>
+    <label>画像ファイル <span class="hint">（JPEG・PNG、1MBまで）</span><input id="file" type="file" accept="image/jpeg,image/png" required></label>
     <button class="primary">アップロード</button>
   </form>
   <section class="card">
@@ -64,7 +64,7 @@
       <button id="reload" class="secondary" type="button">更新</button>
     </div>
     <table>
-      <thead><tr><th>受付日時</th><th>ファイル</th><th>サイズ</th></tr></thead>
+      <thead><tr><th>受付日時</th><th>ファイル</th><th>サイズ</th><th>検査</th></tr></thead>
       <tbody id="history"></tbody>
     </table>
     <p id="empty" hidden>まだ空っぽです📭</p>
@@ -111,6 +111,7 @@ async function cognito(action, body) {
 async function api(method, path) {
   const res = await fetch(CONFIG.apiUrl + path, { method, headers: { Authorization: `Bearer ${token}` } });
   if (res.status === 401) throw new Error("ログイン期限切れです。再読み込みしてください⏰");
+  if (res.status === 400) throw new Error("JPEGかPNGの画像を選んでください🖼️");
   if (!res.ok) throw new Error(`処理できませんでした（${res.status}）😢`);
   return res.json();
 }
@@ -119,7 +120,7 @@ function formatSize(bytes) {
   return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
 }
 
-// 種類とサイズは、画面ではなくS3が確認する
+// 種類とサイズは、画面ではなくAWS側が確認する
 async function sendToS3({ url, fields }, file) {
   const form = new FormData();
   for (const [name, value] of Object.entries(fields)) form.append(name, value);
@@ -136,20 +137,21 @@ async function loadHistory() {
   $("empty").hidden = items.length > 0;
   $("history").replaceChildren(...items.map((item) => {
     const row = document.createElement("tr");
-    const values = [new Date(item.uploaded_at).toLocaleString("ja-JP"), item.file_key, formatSize(item.size)];
+    const values = [new Date(item.uploaded_at).toLocaleString("ja-JP"), item.file_key.split("/").pop(), formatSize(item.size), item.check_result || "未検査"];
     for (const value of values) row.insertCell().textContent = value;
     return row;
   }));
   return items;
 }
 
-// 履歴はアップロードの少しあとに記録されるので、出てくるまで1秒おきに確認する
+// 検査の結果はアップロードの少しあとに記録されるので、出てくるまで1秒おきに確認する
 async function waitForHistory(key) {
   for (let i = 0; i < 10; i++) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
-    if ((await loadHistory()).some((item) => item.file_key === key)) return true;
+    const item = (await loadHistory()).find((item) => item.file_key === key);
+    if (item) return item;
   }
-  return false;
+  return null;
 }
 
 function handle(target, type, action) {
@@ -197,12 +199,15 @@ handle($("login"), "submit", async () => {
 
 handle($("upload"), "submit", async () => {
   show("送信中...🚚");
-  const post = await api("POST", "/upload-url");
-  await sendToS3(post, $("file").files[0]);
+  const file = $("file").files[0];
+  const post = await api("POST", `/upload-url?type=${encodeURIComponent(file.type)}`);
+  await sendToS3(post, file);
   $("upload").reset();
-  show("受付完了！📬 履歴に反映中...", "success");
-  const found = await waitForHistory(post.fields.key);
-  show(found ? "受付完了！📬" : "受付完了！📬 少し待ってから「更新」を押してください", "success");
+  show("ファイルを検査中...🔍");
+  const item = await waitForHistory(post.fields.key);
+  if (!item) return show("検査に時間がかかっています。少し待ってから「更新」を押してください⏳");
+  if (item.check_result !== "OK") throw new Error("中身がJPEGかPNGではないため、受け付けませんでした🙅");
+  show("受付完了！📬", "success");
 });
 
 handle($("reload"), "click", loadHistory);

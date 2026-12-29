@@ -7,7 +7,8 @@ from botocore.config import Config
 
 REGION = os.environ["AWS_REGION"]
 MAX_BYTES = 1024 * 1024  # 1MB
-CONTENT_TYPE = "text/plain"
+# 受け付ける種類と、保存するときの拡張子
+EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png"}
 
 s3 = boto3.client(
     "s3",
@@ -18,13 +19,21 @@ s3 = boto3.client(
 
 
 def lambda_handler(event, context):
+    content_type = (event.get("queryStringParameters") or {}).get("type")
+    if content_type not in EXTENSIONS:
+        return {
+            "statusCode": 400,
+            "headers": {"Content-Type": "application/json"},
+            "body": json.dumps({"error": "UnsupportedType"}),
+        }
+
     # 条件に合わないアップロードは、S3が拒否する
     post = s3.generate_presigned_post(
         Bucket=os.environ["BUCKET_NAME"],
-        Key=f"uploads/{uuid.uuid4()}.txt",
-        Fields={"Content-Type": CONTENT_TYPE},
+        Key=f"uploads/{uuid.uuid4()}.{EXTENSIONS[content_type]}",
+        Fields={"Content-Type": content_type},
         Conditions=[
-            {"Content-Type": CONTENT_TYPE},
+            {"Content-Type": content_type},
             ["content-length-range", 1, MAX_BYTES],
         ],
         ExpiresIn=300,
