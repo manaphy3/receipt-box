@@ -18,6 +18,8 @@ flowchart LR
     S -->|自動で起動| L2[Lambda<br>record-upload<br>中身を検査]
     L2 -->|OKだけ登録| P[S3 正式な場所<br>accepted/]
     L2 -->|結果を記録| D[DynamoDB]
+    L2 -.->|エラー| W[CloudWatch<br>アラーム]
+    W -.->|メールで通知| N[SNS]
     L3 -->|本人の分だけ取得| D
     U -->|④ 閲覧用の署名付きURLで表示| P
 ```
@@ -50,6 +52,11 @@ flowchart LR
 - **保存名と表示名の分離**：利用者が付けた名前は表示にだけ使い、保存名にはランダムなUUIDを使う
 - **認証情報を持たせない**：コードにも画面にも、AWSのアクセスキーを書かない
 
+## 運用の工夫
+
+- **エラーの通知**：`record-upload`でエラーが5分間に1回でも起きたら、CloudWatchアラームがSNSを通してメールで知らせる。通知には、影響と、次に見るログの場所を書いている
+- **消し忘れの防止**：仮置きのファイルが残っても、1日後に自動で削除する
+
 ## 動作確認
 
 | 試したこと | 結果 |
@@ -60,6 +67,7 @@ flowchart LR
 | テキストファイル | アップロード用の署名を発行せずに拒否 |
 | 別の利用者でログイン | 自分の履歴だけが表示される（[demo](images/history-demo.png)、[demo2](images/history-demo2.png)） |
 | 1MBを超えるファイル | 拒否、履歴にも残らない（[画面](images/too-large.png)）（※1） |
+| `record-upload`でわざとエラーを起こす | 約5分後に、通知メールが届く（[通知の一部](images/alarm-mail.png)） |
 | ログインせずにAPIを呼び出す | `401` |
 | 署名のないURLで閲覧 | AccessDenied |
 | 申告と違う種類での送信、期限切れのURL | `403`（※2） |
@@ -78,11 +86,12 @@ flowchart LR
 6. API GatewayのHTTP APIで`POST /upload-url`（`create-upload-url`）、`GET /uploads`（`list-uploads`）、`GET /view-url`（`create-view-url`）を作り、すべてにJWTオーソライザーを付ける
 7. CORSを設定する（S3は`policies/s3-cors.json`、API Gatewayはオリジン`http://localhost:8000`、ヘッダー`authorization`、メソッド`GET`と`POST`）
 8. S3のライフサイクルルールで、`uploads/`のファイルを1日後に削除する
-9. `web/config.example.js`を`web/config.js`にコピーして値を書き換え、`web`フォルダで次を実行して http://localhost:8000 を開く
+9. SNSのトピックにメールアドレスを登録し、`record-upload`の`Errors`（5分間の合計が1以上）を見るCloudWatchアラームの通知先にする。欠落データは「適正」として扱う
+10. `web/config.example.js`を`web/config.js`にコピーして値を書き換え、`web`フォルダで次を実行して http://localhost:8000 を開く
 
-   ```powershell
-   python -m http.server 8000 --bind 127.0.0.1
-   ```
+    ```powershell
+    python -m http.server 8000 --bind 127.0.0.1
+    ```
 
 </details>
 
