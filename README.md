@@ -1,9 +1,9 @@
 # receipt-box
 
-S3を公開せずにファイルを受け付け、受付履歴を自動で記録するファイル受付システムです。
-AWSの権限設計を学ぶために作成しました。学習の過程は[1日目の学習ノート](docs/学習ノート_1日目.md)にまとめています。
+S3を公開せずに画像を受け付け、中身の検査に通ったものだけを登録するファイル受付システムです。受付履歴は自動で記録され、本人だけが見られます。
+AWSの権限設計を学ぶために作成しました。学習の過程は学習ノート（[1日目](docs/学習ノート_1日目.md)、[2日目](docs/学習ノート_2日目.md)）にまとめています。
 
-![アップロード後の画面](images/uploaded.png)
+![アップロード後の画面](images/history-demo.png)
 
 ## 構成
 
@@ -13,11 +13,14 @@ flowchart LR
     U -->|② JWT付きで依頼| A[API Gateway]
     A --> L1[Lambda<br>create-upload-url]
     A --> L3[Lambda<br>list-uploads]
-    U -->|③ 署名付きで直接送信| S[S3 非公開]
-    S -->|自動で起動| L2[Lambda<br>record-upload]
-    L2 -->|記録| D[DynamoDB]
-    L3 -->|取得| D
+    U -->|③ 署名付きで直接送信| S[S3 仮置き<br>uploads/]
+    S -->|自動で起動| L2[Lambda<br>record-upload<br>中身を検査]
+    L2 -->|OKだけ登録| P[S3 正式な場所<br>accepted/]
+    L2 -->|結果を記録| D[DynamoDB]
+    L3 -->|本人の分だけ取得| D
 ```
+
+仮置きのファイルは、検査の結果にかかわらず、検査後に削除します。
 
 | フォルダ | 内容 |
 |---|---|
@@ -27,37 +30,44 @@ flowchart LR
 
 ## セキュリティ上の工夫
 
-- **最小権限**：Lambdaごとにロールを分け、ログ出力のほかは1つの操作だけを許可
+- **最小権限**：Lambdaごとにロールを分け、ログ出力のほかは必要な操作だけを許可
 
   | Lambda | 許可した操作 |
   |---|---|
   | `create-upload-url` | S3の`uploads/`への`s3:PutObject` |
-  | `record-upload` | 履歴テーブルへの`dynamodb:PutItem` |
-  | `list-uploads` | 履歴テーブルの`dynamodb:Scan` |
+  | `record-upload` | S3の`uploads/`の`s3:GetObject`と`s3:DeleteObject`、`accepted/`への`s3:PutObject`、履歴テーブルへの`dynamodb:PutItem` |
+  | `list-uploads` | 履歴テーブルの索引への`dynamodb:Query` |
 
 - **ログイン必須**：API GatewayがJWTを確認し、なければ拒否。自己登録はオフ
-- **条件付きのアップロード**：5分以内、1MB以下、`text/plain`だけをS3が受け付ける
+- **条件付きのアップロード**：5分以内、1MB以下、指定した種類（JPEGかPNG）だけをS3が受け付ける
+- **中身の検査**：種類は自己申告で偽れるため、ファイルの先頭のデータを読み、本物のJPEGかPNGか確認する
+- **仮置きと登録の分離**：検査に通ったファイルだけを`accepted/`に登録する。検査後に差し替えられたファイルは登録しない
+- **履歴の分離**：API Gatewayが確認したJWTの利用者IDで絞り込む。画面から送られたIDは使わない
 - **認証情報を持たせない**：コードにも画面にも、AWSのアクセスキーを書かない
 
 ## 動作確認
 
 | 試したこと | 結果 |
 |---|---|
-| ログインしてアップロード | 受付完了、履歴に自動で追加 |
-| 1MBを超えるファイル | 拒否、履歴にも残らない（[画面](images/too-large.png)） |
+| ログインして画像をアップロード | 受付完了、`accepted/`に登録、履歴に自動で追加 |
+| テキストの拡張子を`.png`に変えたファイル | 検査で拒否、`accepted/`に登録されない（[画面](images/rejected.png)） |
+| テキストファイル | アップロード用の署名を発行せずに拒否 |
+| 別の利用者でログイン | 自分の履歴だけが表示される（[demo](images/history-demo.png)、[demo2](images/history-demo2.png)） |
+| 1MBを超えるファイル | 拒否、履歴にも残らない（[画面](images/too-large.png)）（※1） |
 | ログインせずにAPIを呼び出す | `401` |
 | 署名のないURLで閲覧 | AccessDenied |
-| 種類が違うファイル、期限切れのURL | `403`（※） |
+| 申告と違う種類での送信、期限切れのURL | `403`（※2） |
 
-※ サイズの上限を付ける前の、PUT方式で確認した結果です。
+※1 テキストファイルを受け付けていたときに確認した結果です。サイズの条件は変えていません。<br>
+※2 サイズの上限を付ける前の、PUT方式で確認した結果です。
 
 <details>
 <summary>セットアップ手順</summary>
 
-1. S3バケット（パブリックアクセスはすべてブロック）と、DynamoDBのテーブル`receipt-box-uploads`（パーティションキー：`file_key`、文字列）を作る
+1. S3バケット（パブリックアクセスはすべてブロック）と、DynamoDBのテーブル`receipt-box-uploads`（パーティションキー：`file_key`、文字列）を作る。テーブルには索引`user-index`（パーティションキー：`user_id`、ソートキー：`uploaded_at`、どちらも文字列）を付ける
 2. `policies/`の`YOUR_BUCKET_NAME`と`YOUR_ACCOUNT_ID`を書き換えてIAMポリシーを作り、Lambdaごとのロールに`AWSLambdaBasicExecutionRole`と一緒に付ける
-3. Lambda関数を3つ作り、環境変数を設定する（`create-upload-url`は`BUCKET_NAME`、ほかの2つは`TABLE_NAME`）
-4. `record-upload`にS3のトリガーを追加する（すべてのオブジェクト作成イベント、プレフィックス：`uploads/`）
+3. Lambda関数を3つ作り、環境変数を設定する（`create-upload-url`は`BUCKET_NAME`、ほかの2つは`TABLE_NAME`）。`record-upload`のタイムアウトは10秒にする
+4. `record-upload`にS3のトリガーを追加する（すべてのオブジェクト作成イベント、プレフィックス：`uploads/`）。プレフィックスを空にすると、`accepted/`への登録にも反応して処理が繰り返されるため、必ず設定する
 5. Cognitoのユーザープールを作る（SPA、ユーザー名でサインイン、自己登録はオフ、`ALLOW_USER_PASSWORD_AUTH`を有効化）
 6. API GatewayのHTTP APIで`POST /upload-url`（`create-upload-url`）と`GET /uploads`（`list-uploads`）を作り、両方にJWTオーソライザーを付ける
 7. CORSを設定する（S3は`policies/s3-cors.json`、API Gatewayはオリジン`http://localhost:8000`、ヘッダー`authorization`、メソッド`GET`と`POST`）
@@ -80,14 +90,10 @@ APIのルートに付けたJWT認証
 
 ![ルートに付けたJWT認証](images/api-gateway-auth.png)
 
-DynamoDBに記録された履歴
-
-![DynamoDBに記録された受付履歴](images/dynamodb-history.png)
-
 </details>
 
 ## 制限事項と今後の予定
 
-- ファイルの中身は検査していない → 形式の確認、ウイルススキャンを検討
-- 履歴は、ログインした人全員が同じものを見られる
-- 領収書をアップロードすると、日付や金額を自動で読み取る機能を追加したい
+- 検査で見ているのは、ファイルの先頭のデータだけ → 実際のサービスでは、ウイルススキャンなども必要
+- 履歴の表示は、新しい順に100件まで
+- 領収書の自動読み取りは、利用料金がかかるため見送った
