@@ -2,14 +2,21 @@ import json
 import os
 
 import boto3
+from boto3.dynamodb.conditions import Key
 
 table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
 
 
 def lambda_handler(event, context):
-    # 学習用の少ない件数を想定。件数が増える場合はQueryとページ分割に変える
-    items = table.scan(Limit=100)["Items"]
-    items.sort(key=lambda item: item["uploaded_at"], reverse=True)
+    # API Gatewayが確認したJWTの利用者ID。画面から送られた値は使わない
+    user_id = event["requestContext"]["authorizer"]["jwt"]["claims"]["sub"]
+    # 本人の履歴だけを、新しい順に最大100件取得する
+    items = table.query(
+        IndexName="user-index",
+        KeyConditionExpression=Key("user_id").eq(user_id),
+        ScanIndexForward=False,
+        Limit=100,
+    )["Items"]
     return {
         "statusCode": 200,
         "headers": {"Content-Type": "application/json"},

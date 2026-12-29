@@ -12,6 +12,7 @@
   main { max-width: 680px; margin: 0 auto; }
   h1 { margin: 0 0 20px; font-size: 1.6rem; text-align: center; }
   h2 { margin: 0; font-size: 1.1rem; }
+  #user { position: absolute; top: 12px; right: 16px; display: flex; align-items: center; gap: 12px; font-size: .9rem; }
   .card { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 24px; margin-bottom: 20px; box-shadow: 0 4px 16px rgb(194 71 106 / 8%); }
   #login { max-width: 380px; margin-inline: auto; }
   label { display: block; margin-bottom: 16px; font-weight: 600; }
@@ -37,11 +38,15 @@
   th { font-size: .8rem; white-space: nowrap; }
   tbody tr:last-child td { border-bottom: 0; }
   td:nth-child(2) { overflow-wrap: anywhere; }
-  td:first-child, td:last-child { white-space: nowrap; }
+  td:first-child, td:nth-child(3), td:last-child { white-space: nowrap; }
   th:last-child, td:last-child { text-align: right; }
 </style>
 </head>
 <body>
+<div id="user" hidden>
+  <span>👤 <span id="user-name"></span></span>
+  <button id="logout" class="secondary" type="button">ログアウト</button>
+</div>
 <main>
 <h1>📮 ファイル受付</h1>
 <p id="message" role="status"></p>
@@ -137,7 +142,7 @@ async function loadHistory() {
   $("empty").hidden = items.length > 0;
   $("history").replaceChildren(...items.map((item) => {
     const row = document.createElement("tr");
-    const values = [new Date(item.uploaded_at).toLocaleString("ja-JP"), item.file_key.split("/").pop(), formatSize(item.size), item.check_result || "未検査"];
+    const values = [new Date(item.uploaded_at).toLocaleString("ja-JP"), item.file_key.split("/").pop(), formatSize(item.size), item.check_result];
     for (const value of values) row.insertCell().textContent = value;
     return row;
   }));
@@ -190,6 +195,8 @@ handle($("login"), "submit", async () => {
   }
   if (!data.AuthenticationResult) throw new Error(`未対応の認証手順です（${data.ChallengeName}）😢`);
   token = data.AuthenticationResult.AccessToken;
+  $("user-name").textContent = USERNAME;
+  $("user").hidden = false;
   $("login").reset();
   $("login").hidden = true;
   $("app").hidden = false;
@@ -211,6 +218,9 @@ handle($("upload"), "submit", async () => {
 });
 
 handle($("reload"), "click", loadHistory);
+
+// トークンはメモリにだけあるので、再読み込みすると消える
+handle($("logout"), "click", () => location.reload());
 </script>
 </body>
 </html>

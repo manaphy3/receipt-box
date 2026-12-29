@@ -47,6 +47,7 @@ def lambda_handler(event, context):
         table.put_item(
             Item={
                 "file_key": key,
+                "user_id": key.split("/")[1],  # uploads/利用者ID/ファイル名
                 "size": obj["size"],
                 "uploaded_at": record["eventTime"],
                 "check_result": result,

@@ -27,10 +27,13 @@ def lambda_handler(event, context):
             "body": json.dumps({"error": "UnsupportedType"}),
         }
 
+    # API Gatewayが確認したJWTの利用者ID。画面から送られた値は使わない
+    user_id = event["requestContext"]["authorizer"]["jwt"]["claims"]["sub"]
+
     # 条件に合わないアップロードは、S3が拒否する
     post = s3.generate_presigned_post(
         Bucket=os.environ["BUCKET_NAME"],
-        Key=f"uploads/{uuid.uuid4()}.{EXTENSIONS[content_type]}",
+        Key=f"uploads/{user_id}/{uuid.uuid4()}.{EXTENSIONS[content_type]}",
         Fields={"Content-Type": content_type},
         Conditions=[
             {"Content-Type": content_type},
