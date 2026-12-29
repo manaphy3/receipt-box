@@ -1,5 +1,5 @@
 import os
-from urllib.parse import unquote_plus
+from urllib.parse import unquote, unquote_plus
 
 import boto3
 
@@ -22,7 +22,8 @@ def check_content(bucket, key):
     res = s3.get_object(Bucket=bucket, Key=key, Range="bytes=0-7")
     signature = SIGNATURES.get(res["ContentType"])
     matched = signature is not None and res["Body"].read().startswith(signature)
-    return ("OK" if matched else "NG"), res["ETag"]
+    name = unquote(res["Metadata"].get("name", ""))
+    return ("OK" if matched else "NG"), res["ETag"], name
 
 
 def accept(bucket, key, etag):
@@ -41,13 +42,14 @@ def lambda_handler(event, context):
         bucket = record["s3"]["bucket"]["name"]
         obj = record["s3"]["object"]
         key = unquote_plus(obj["key"])
-        result, etag = check_content(bucket, key)
+        result, etag, name = check_content(bucket, key)
         if result == "OK":
             accept(bucket, key, etag)
         table.put_item(
             Item={
                 "file_key": key,
                 "user_id": key.split("/")[1],  # uploads/利用者ID/ファイル名
+                "display_name": name,
                 "size": obj["size"],
                 "uploaded_at": record["eventTime"],
                 "check_result": result,

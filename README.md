@@ -1,9 +1,9 @@
 # receipt-box
 
-S3を公開せずに画像を受け付け、中身の検査に通ったものだけを登録するファイル受付システムです。受付履歴は自動で記録され、本人だけが見られます。
+S3を公開せずに画像を受け付け、中身の検査に通ったものだけを登録するファイル受付システムです。受付履歴は自動で記録され、履歴も画像も本人だけが見られます。
 AWSの権限設計を学ぶために作成しました。学習の過程は学習ノート（[1日目](docs/学習ノート_1日目.md)、[2日目](docs/学習ノート_2日目.md)）にまとめています。
 
-![アップロード後の画面](images/history-demo.png)
+![アップロード後の画面](images/main.png)
 
 ## 構成
 
@@ -13,14 +13,16 @@ flowchart LR
     U -->|② JWT付きで依頼| A[API Gateway]
     A --> L1[Lambda<br>create-upload-url]
     A --> L3[Lambda<br>list-uploads]
+    A --> L4[Lambda<br>create-view-url]
     U -->|③ 署名付きで直接送信| S[S3 仮置き<br>uploads/]
     S -->|自動で起動| L2[Lambda<br>record-upload<br>中身を検査]
     L2 -->|OKだけ登録| P[S3 正式な場所<br>accepted/]
     L2 -->|結果を記録| D[DynamoDB]
     L3 -->|本人の分だけ取得| D
+    U -->|④ 閲覧用の署名付きURLで表示| P
 ```
 
-仮置きのファイルは、検査の結果にかかわらず、検査後に削除します。
+仮置きのファイルは、検査の結果にかかわらず、検査後に削除します。検査が途中で失敗して残ったファイルも、S3のライフサイクルルールで1日後に自動で削除します。
 
 | フォルダ | 内容 |
 |---|---|
@@ -37,19 +39,23 @@ flowchart LR
   | `create-upload-url` | S3の`uploads/`への`s3:PutObject` |
   | `record-upload` | S3の`uploads/`の`s3:GetObject`と`s3:DeleteObject`、`accepted/`への`s3:PutObject`、履歴テーブルへの`dynamodb:PutItem` |
   | `list-uploads` | 履歴テーブルの索引への`dynamodb:Query` |
+  | `create-view-url` | S3の`accepted/`の`s3:GetObject` |
 
 - **ログイン必須**：API GatewayがJWTを確認し、なければ拒否。自己登録はオフ
 - **条件付きのアップロード**：5分以内、1MB以下、指定した種類（JPEGかPNG）だけをS3が受け付ける
 - **中身の検査**：種類は自己申告で偽れるため、ファイルの先頭のデータを読み、本物のJPEGかPNGか確認する
 - **仮置きと登録の分離**：検査に通ったファイルだけを`accepted/`に登録する。検査後に差し替えられたファイルは登録しない
-- **履歴の分離**：API Gatewayが確認したJWTの利用者IDで絞り込む。画面から送られたIDは使わない
+- **利用者ごとの分離**：履歴も画像の保存先も、API Gatewayが確認したJWTの利用者IDで決める。画面から送られたIDは使わない
+- **閲覧は60秒だけ**：S3は非公開のまま、短い期限の署名付きURLで画像を表示する
+- **保存名と表示名の分離**：利用者が付けた名前は表示にだけ使い、保存名にはランダムなUUIDを使う
 - **認証情報を持たせない**：コードにも画面にも、AWSのアクセスキーを書かない
 
 ## 動作確認
 
 | 試したこと | 結果 |
 |---|---|
-| ログインして画像をアップロード | 受付完了、`accepted/`に登録、履歴に自動で追加 |
+| ログインして画像（PNG、JPEG）をアップロード | 受付完了、`accepted/`に登録、履歴に自動で追加 |
+| 履歴の名前を押す | 画像が表示される（[画面](images/view-image.png)） |
 | テキストの拡張子を`.png`に変えたファイル | 検査で拒否、`accepted/`に登録されない（[画面](images/rejected.png)） |
 | テキストファイル | アップロード用の署名を発行せずに拒否 |
 | 別の利用者でログイン | 自分の履歴だけが表示される（[demo](images/history-demo.png)、[demo2](images/history-demo2.png)） |
@@ -66,12 +72,13 @@ flowchart LR
 
 1. S3バケット（パブリックアクセスはすべてブロック）と、DynamoDBのテーブル`receipt-box-uploads`（パーティションキー：`file_key`、文字列）を作る。テーブルには索引`user-index`（パーティションキー：`user_id`、ソートキー：`uploaded_at`、どちらも文字列）を付ける
 2. `policies/`の`YOUR_BUCKET_NAME`と`YOUR_ACCOUNT_ID`を書き換えてIAMポリシーを作り、Lambdaごとのロールに`AWSLambdaBasicExecutionRole`と一緒に付ける
-3. Lambda関数を3つ作り、環境変数を設定する（`create-upload-url`は`BUCKET_NAME`、ほかの2つは`TABLE_NAME`）。`record-upload`のタイムアウトは10秒にする
+3. Lambda関数を4つ作り、環境変数を設定する（`create-upload-url`と`create-view-url`は`BUCKET_NAME`、`record-upload`と`list-uploads`は`TABLE_NAME`）。`record-upload`のタイムアウトは10秒にする
 4. `record-upload`にS3のトリガーを追加する（すべてのオブジェクト作成イベント、プレフィックス：`uploads/`）。プレフィックスを空にすると、`accepted/`への登録にも反応して処理が繰り返されるため、必ず設定する
 5. Cognitoのユーザープールを作る（SPA、ユーザー名でサインイン、自己登録はオフ、`ALLOW_USER_PASSWORD_AUTH`を有効化）
-6. API GatewayのHTTP APIで`POST /upload-url`（`create-upload-url`）と`GET /uploads`（`list-uploads`）を作り、両方にJWTオーソライザーを付ける
+6. API GatewayのHTTP APIで`POST /upload-url`（`create-upload-url`）、`GET /uploads`（`list-uploads`）、`GET /view-url`（`create-view-url`）を作り、すべてにJWTオーソライザーを付ける
 7. CORSを設定する（S3は`policies/s3-cors.json`、API Gatewayはオリジン`http://localhost:8000`、ヘッダー`authorization`、メソッド`GET`と`POST`）
-8. `web/config.example.js`を`web/config.js`にコピーして値を書き換え、`web`フォルダで次を実行して http://localhost:8000 を開く
+8. S3のライフサイクルルールで、`uploads/`のファイルを1日後に削除する
+9. `web/config.example.js`を`web/config.js`にコピーして値を書き換え、`web`フォルダで次を実行して http://localhost:8000 を開く
 
    ```powershell
    python -m http.server 8000 --bind 127.0.0.1
@@ -81,6 +88,10 @@ flowchart LR
 
 <details>
 <summary>そのほかの画面</summary>
+
+受け付けた画像の表示
+
+![受け付けた画像の表示](images/view-image.png)
 
 ログイン
 
